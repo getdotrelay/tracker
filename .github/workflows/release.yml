@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Verify tag matches package version
+        if: github.event_name == 'push'
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          EXPECTED="${GITHUB_REF_NAME#v}"
+          if [ "$EXPECTED" != "$VERSION" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package version ${VERSION}"
+            exit 1
+          fi
+
+      - name: Build
+        run: bun run build
+
+      - name: Type-check
+        run: bun run check-types
+
+      - name: Test
+        run: bun test
+
+      - name: Lint package
+        run: bun run lint:pkg
+
+      - name: Pack
+        run: bun pm pack --destination "$RUNNER_TEMP"
+
+      - name: Publish with provenance
+        run: |
+          TARBALL=$(ls "$RUNNER_TEMP"/getdotrelay-*.tgz | head -n1)
+          npm publish "$TARBALL" --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

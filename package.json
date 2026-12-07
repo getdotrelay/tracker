@@ -1,0 +1,82 @@
+{
+  "name": "@getdotrelay/tracker",
+  "version": "0.1.0",
+  "description": "Privacy-first, cookie-less web analytics tracker for Relay — script tag and npm SDK.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "./dist/relay.min.js"
+  ],
+  "keywords": [
+    "analytics",
+    "web-analytics",
+    "privacy",
+    "cookie-less",
+    "tracker",
+    "relay"
+  ],
+  "homepage": "https://github.com/getdotrelay/tracker#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getdotrelay/tracker.git"
+  },
+  "bugs": {
+    "url": "https://github.com/getdotrelay/tracker/issues"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      },
+      "default": "./dist/index.js"
+    },
+    "./assets": {
+      "import": {
+        "types": "./dist/assets.d.ts",
+        "default": "./dist/assets.js"
+      },
+      "require": {
+        "types": "./dist/assets.d.cts",
+        "default": "./dist/assets.cjs"
+      },
+      "default": "./dist/assets.js"
+    },
+    "./script.js": {
+      "default": "./dist/relay.min.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsdown && bun run build:iife",
+    "build:iife": "bun run scripts/build-iife.ts",
+    "prepack": "bun run build",
+    "check-types": "tsc --noEmit",
+    "test": "bun run build:iife && bun test",
+    "lint:pkg": "publint && attw --pack . --profile node16 --exclude-entrypoints ./script.js"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "publint": "^0.3.25",
+    "tsdown": "^0.23.8",
+    "typescript": "^6.0.3"
+  }
+}
