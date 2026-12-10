@@ -517,7 +517,7 @@ describe("@getdotrelay/tracker runtime behavior", () => {
       w: "site_wa",
       t: 2,
       n: "whatsapp_click",
-      d: { href: "https://wa.me/628123456789?text=Halo" },
+      d: { href: "https://wa.me/628123456789" },
     });
 
     // Non-WhatsApp link is not auto-tracked

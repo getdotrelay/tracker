@@ -1,7 +1,7 @@
 # @getdotrelay/tracker
 
 Privacy-first, cookie-less web analytics tracker for [DotRelay](https://dotrelay.app).
-The same 1.5 KB gzipped client, available as a script tag or an npm module.
+The same 1.5 KB (1,530 B) gzipped client, available as a script tag or an npm module.
 
 - No cookies, no `localStorage`, no cross-site identifiers
 - `navigator.sendBeacon` with a `text/plain` body (no CORS preflight)
@@ -41,6 +41,7 @@ the same `websiteId`, and never runs DOM work at import time.
 | `respectDNT` | `boolean` | `false` | Honor browser DNT and Global Privacy Control |
 | `autoTrack` | `boolean` | `false` | Initial pageview + SPA `pushState`/`replaceState`/`popstate` |
 | `autoWhatsApp` | `boolean` | `false` | Auto-track clicks on `wa.me` / WhatsApp links |
+| `excludePaths` | `string[]` | — | Path prefixes whose pageviews are dropped (npm SDK only) |
 
 > The script tag keeps its historical defaults (`autoTrack` and `autoWhatsApp` on).
 > The module API defaults both to `false` so importing never touches the DOM.

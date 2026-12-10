@@ -64,5 +64,6 @@ export function createFromConfig(config: RelayTrackerConfig, env: RelayTrackerEn
     config.respectDNT,
     config.autoTrack,
     config.autoWhatsApp,
+    config.excludePaths,
   );
 }

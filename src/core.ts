@@ -18,6 +18,12 @@ export interface RelayTrackerConfig {
   autoTrack?: boolean;
   /** Auto-track clicks on WhatsApp links (`wa.me`, `api.whatsapp.com`, `chat.whatsapp.com`). */
   autoWhatsApp?: boolean;
+  /**
+   * Path prefixes whose pageviews are dropped before they leave the browser.
+   * `"/app"` matches `/app`, `/app/anything`, and `/app?x=1`, but not `/apple`.
+   * Custom events are never filtered. npm SDK only — the IIFE bundle omits it.
+   */
+  excludePaths?: string[];
 }
 
 export interface RelayTracker {
@@ -81,6 +87,7 @@ export function createRelayTracker(
   respectDNT?: boolean,
   autoTrack?: boolean,
   autoWhatsApp?: boolean,
+  excludePaths?: string[],
 ): RelayTracker {
   const { window: w, document: d, navigator: n, location: l, history: h, screen: sc } = env;
 
@@ -129,6 +136,40 @@ export function createRelayTracker(
     data?: Record<string, unknown>,
     referrer?: string,
   ): string => {
+    // Pageview path exclusion, npm SDK only. `__RELAY_SDK__` is `false` in the
+    // IIFE build, so the minifier drops this whole statement and the script tag
+    // keeps its 1.5 KB budget. Custom events (type 2) are never filtered.
+    if (__RELAY_SDK__ && excludePaths && type === 1) {
+      const path =
+        (url ?? currentUrl()).replace(/^https?:\/\/[^/]+/, "").split(/[?#]/)[0] ?? "";
+      const prefixOf = (raw: string) =>
+        "/" + raw.trim().replace(/\/?\*$/, "").replace(/^\/+|\/+$/g, "");
+      const matches = (value: string, raw: string) => {
+        const prefix = prefixOf(raw);
+        return prefix.length > 1 && (value === prefix || value.startsWith(prefix + "/"));
+      };
+      if (excludePaths.some((raw) => matches(path, raw))) return "";
+
+      // Common misconfiguration: the page is locale-prefixed (`/en/settings`)
+      // but the exclusion is not (`/settings`). Paths are compared in full, so
+      // warn once instead of silently recording traffic meant to be dropped.
+      // The flag lives on `send` so the IIFE bundle emits nothing for it.
+      const warnState = send as typeof send & { localeWarned?: boolean };
+      if (!warnState.localeWarned) {
+        const lang = (d.documentElement?.lang || "").toLowerCase().split("-")[0];
+        const segment = path.split("/")[1]?.toLowerCase() ?? "";
+        if (lang && segment && segment.split("-")[0] === lang) {
+          const unlocalized = path.slice(segment.length + 1) || "/";
+          const entry = excludePaths.find((raw) => matches(unlocalized, raw));
+          if (entry) {
+            warnState.localeWarned = true;
+            console.warn(
+              `[relay] excludePaths entry "${entry}" did not drop "${path}" because matching includes the locale prefix. Add "${`/${segment}${prefixOf(entry)}`}" or track the app as a separate website.`,
+            );
+          }
+        }
+      }
+    }
     const ei = makeEventId(data);
     try {
       const payload: BeaconPayload = {
@@ -215,8 +256,9 @@ export function createRelayTracker(
         const link = target?.closest?.("a[href]") as HTMLAnchorElement | null;
         const href = link?.getAttribute("href") || "";
         if (href && WA_RE.test(href)) {
+          const cleanHref = href.split(/[?#]/)[0] || href;
           send(2, undefined, undefined, "whatsapp_click", {
-            href: href.slice(0, 120),
+            href: cleanHref.slice(0, 120),
           });
         }
       }

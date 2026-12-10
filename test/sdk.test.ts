@@ -5,13 +5,17 @@ import {
   createRelayTracker,
 } from "../src/core";
 import { destroy, getClient, init, pageview, track } from "../src/index";
+import {
+  RelayError as ServerRelayError,
+  createClient as createServerClient,
+} from "../src/server";
 
 interface BeaconCall {
   url: string;
   payload: Record<string, unknown>;
 }
 
-function makeEnv(href = "https://app.example.com/docs?tab=api", title = "Relay Docs") {
+function makeEnv(href = "https://app.example.com/docs?tab=api", title = "Relay Docs", lang = "en") {
   const beacons: BeaconCall[] = [];
   const docListeners = new Map<string, Set<(e: unknown) => void>>();
   const winListeners = new Map<string, Set<(e: unknown) => void>>();
@@ -62,6 +66,7 @@ function makeEnv(href = "https://app.example.com/docs?tab=api", title = "Relay D
     referrer: "https://google.com/search?q=relay",
     visibilityState: "visible",
     currentScript: null,
+    documentElement: { lang },
     querySelector: () => null,
     addEventListener(type: string, fn: (e: unknown) => void) {
       add(docListeners, type, fn);
@@ -183,6 +188,142 @@ describe("createRelayTracker (core)", () => {
     expect(h.beacons).toHaveLength(2);
   });
 
+  test("excludes pageviews by path prefix while keeping custom events", () => {
+    const h = makeEnv("https://app.example.com/");
+    const tracker = createRelayTracker(
+      "site_excluded",
+      h.env,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      true,
+      undefined,
+      ["/dashboard", "/app/*", "settings/"],
+    );
+
+    // Initial pageview on "/" is unaffected.
+    expect(h.beacons).toHaveLength(1);
+
+    h.history.pushState({}, "", "/dashboard");
+    h.history.pushState({}, "", "/dashboard/links?page=2");
+    expect(h.beacons).toHaveLength(1);
+
+    // Segment boundary: "/dashboarding" is a different page.
+    h.history.pushState({}, "", "/dashboarding");
+    expect(h.beacons).toHaveLength(2);
+
+    h.history.pushState({}, "", "/app");
+    h.history.pushState({}, "", "/app/nested");
+    expect(h.beacons).toHaveLength(2);
+
+    // Events are never filtered, so a conversion on an excluded route still sends.
+    tracker.track("signup", { plan: "pro" });
+    expect(h.beacons).toHaveLength(3);
+    expect(h.beacons[2]?.payload).toMatchObject({
+      t: 2,
+      n: "signup",
+      u: "/app/nested",
+    });
+
+    h.history.pushState({}, "", "/settings/billing");
+    expect(h.beacons).toHaveLength(3);
+
+    h.history.pushState({}, "", "/pricing");
+    expect(h.beacons).toHaveLength(4);
+    expect(h.beacons[3]?.payload.u).toBe("/pricing");
+  });
+
+  test("exclusion applies to manual pageviews but never to a root entry", () => {
+    const h = makeEnv("https://app.example.com/inbox");
+    const tracker = createRelayTracker(
+      "site_manual",
+      h.env,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      undefined,
+      ["/inbox"],
+    );
+
+    expect(tracker.track()).toBe("");
+    expect(tracker.track({ url: "https://app.example.com/inbox/threads/1" })).toBe("");
+    expect(h.beacons).toHaveLength(0);
+
+    tracker.track({ url: "/pricing?ref=nav" });
+    expect(h.beacons).toHaveLength(1);
+    expect(h.beacons[0]?.payload.u).toBe("/pricing?ref=nav");
+
+    // Excluding "/" would silence the whole site, so it is ignored.
+    const rootExcluded = makeEnv("https://app.example.com/x");
+    createRelayTracker(
+      "site_root",
+      rootExcluded.env,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      undefined,
+      ["/"],
+    ).track();
+    expect(rootExcluded.beacons).toHaveLength(1);
+  });
+
+  test("warns once when a locale prefix keeps an exclusion from matching", () => {
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      const h = makeEnv("https://app.example.com/en/settings", "Settings", "en");
+      createRelayTracker(
+        "site_locale",
+        h.env,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        true,
+        undefined,
+        ["/settings"],
+      );
+
+      // Not dropped, because the actual path carries the locale prefix.
+      expect(h.beacons).toHaveLength(1);
+      expect(h.beacons[0]?.payload.u).toBe("/en/settings");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('"/settings"');
+      expect(warnings[0]).toContain('"/en/settings"');
+
+      // The warning is one-time per tracker, not per pageview.
+      h.history.pushState({}, "", "/en/settings/billing");
+      expect(h.beacons).toHaveLength(2);
+      expect(warnings).toHaveLength(1);
+
+      // The correctly prefixed entry drops the pageview and stays silent.
+      const fixed = makeEnv("https://app.example.com/en/settings", "Settings", "en");
+      createRelayTracker(
+        "site_locale_fixed",
+        fixed.env,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        true,
+        undefined,
+        ["/en/settings"],
+      );
+      expect(fixed.beacons).toHaveLength(0);
+      expect(warnings).toHaveLength(1);
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
   test("respects domains allowlist and DNT flags", () => {
     const blockedDomain = makeEnv("https://staging.example.com/");
     createRelayTracker("s", blockedDomain.env, undefined, undefined, "example.com");
@@ -272,5 +413,69 @@ describe("module API", () => {
     const b = init({ websiteId: "site_a" });
     expect(typeof a.track).toBe("function");
     expect(typeof b.track).toBe("function");
+  });
+});
+
+describe("server client", () => {
+  test("posts readable fields and returns the event id", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const relay = createServerClient({
+      websiteId: "site_srv",
+      host: "https://api.dotrelay.app",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+        return new Response(null, { status: 204 });
+      }) as typeof fetch,
+    });
+
+    const result = await relay.event("purchase", {
+      url: "/checkout/success",
+      eventId: "order_1",
+      metadata: { value: 149000, currency: "IDR" },
+      context: { ip: "203.0.113.9", userAgent: "Mozilla/5.0" },
+    });
+
+    expect(result).toEqual({ ok: true, eventId: "order_1", status: 204 });
+    expect(calls[0]?.url).toBe("https://api.dotrelay.app/api/send");
+    expect(calls[0]?.body).toMatchObject({
+      websiteId: "site_srv",
+      event: "purchase",
+      url: "/checkout/success",
+      eventId: "order_1",
+      ip: "203.0.113.9",
+      userAgent: "Mozilla/5.0",
+      metadata: { value: 149000, currency: "IDR" },
+    });
+  });
+
+  test("generates an event id and omits the event name for a pageview", async () => {
+    let body: Record<string, unknown> = {};
+    const relay = createServerClient({
+      websiteId: "site_srv",
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        body = JSON.parse(String(init?.body));
+        return new Response(null, { status: 204 });
+      }) as typeof fetch,
+    });
+
+    const result = await relay.pageview({ url: "/" });
+    expect(body.event).toBeUndefined();
+    expect(body.url).toBe("/");
+    expect(typeof result.eventId).toBe("string");
+    expect(result.eventId.length).toBeGreaterThan(0);
+  });
+
+  test("throws RelayError on rejection and rate limiting", async () => {
+    const relay = createServerClient({
+      websiteId: "site_srv",
+      fetch: (async () => new Response("{}", { status: 429 })) as typeof fetch,
+    });
+    await expect(relay.event("purchase")).rejects.toBeInstanceOf(ServerRelayError);
+
+    const rejecting = createServerClient({
+      websiteId: "site_srv",
+      fetch: (async () => new Response("{}", { status: 400 })) as typeof fetch,
+    });
+    await expect(rejecting.event("purchase")).rejects.toBeInstanceOf(ServerRelayError);
   });
 });
